@@ -3,16 +3,31 @@ set -euo pipefail
 image="${1:-bucket:check}"
 name="bucket-smoke-${RANDOM}-$$"
 volume="${name}-data"
+cert_volume="${name}-certs"
+cert_loader="${name}-cert-loader"
 fixtures="$(cd "$(dirname "$0")/../backend/tests/fixtures" && pwd)"
 cleanup() {
   docker rm -f "$name" >/dev/null 2>&1 || true
-  docker volume rm "$volume" >/dev/null 2>&1 || true
+  docker rm -f "$cert_loader" >/dev/null 2>&1 || true
+  docker volume rm "$volume" "$cert_volume" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
+# Stream fixtures through the Docker API: the daemon may run outside the CI
+# runner and cannot bind-mount paths from the runner's filesystem.
+tar -C "$fixtures" -cf - https-cert.pem https-key.pem | docker run --rm -i \
+  --name "$cert_loader" --user 0:0 --network none --read-only \
+  --cap-drop ALL --cap-add CHOWN --security-opt no-new-privileges \
+  --mount "type=volume,src=$cert_volume,dst=/certs" --entrypoint sh "$image" -ec '
+    tar --no-same-owner --no-same-permissions -xf - -C /certs
+    chmod 0750 /certs
+    chmod 0444 /certs/https-cert.pem
+    chmod 0400 /certs/https-key.pem
+    chown 10001:10001 /certs/https-cert.pem /certs/https-key.pem /certs
+  '
 start() {
   docker run -d --name "$name" --read-only --cap-drop ALL --security-opt no-new-privileges \
     --tmpfs /tmp:size=16m --mount "type=volume,src=$volume,dst=/data" \
-    --mount "type=bind,src=$fixtures,dst=/certs,readonly" \
+    --mount "type=volume,src=$cert_volume,dst=/certs,readonly" \
     -e BUCKET_TLS_CERT=/certs/https-cert.pem -e BUCKET_TLS_KEY=/certs/https-key.pem \
     -e BUCKET_PUBLIC_URL=https://localhost \
     -e BUCKET_MAILCOW_URL=https://mail.invalid \
