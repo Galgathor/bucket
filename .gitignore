@@ -12,3 +12,8 @@ test-results/
 backend/target/
 
 *.tsbuildinfo
+
+certs/
+*.key
+*.pem
+!backend/tests/fixtures/*.pem

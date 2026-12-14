@@ -48,7 +48,9 @@ Mailcow keeps doing the actual mail-server work. Bucket provides the smaller set
 
 ## Basic setup
 
-You'll need an existing Mailcow installation, Docker with Compose, an HTTPS reverse proxy, and an existing Mailcow mailbox for your initial administrator. Bucket can run on a different machine from Mailcow.
+You'll need an existing Mailcow installation, Docker with Compose, an HTTPS reverse proxy, a TLS certificate and key for Bucket’s hostname, and an existing Mailcow mailbox for your initial administrator. Bucket can run on a different machine from Mailcow.
+
+Bucket serves HTTPS directly, including behind a reverse proxy. **Upgrading an existing installation:** add the certificate settings and mount, then change your proxy upstream from HTTP to HTTPS before deploying this update. There is no plaintext listener or localhost HTTP exception.
 
 ### 1. Prepare Mailcow
 
@@ -69,6 +71,9 @@ Edit `.env` with your own connection details:
 
 ```dotenv
 BUCKET_PUBLIC_URL=https://bucket.example.com
+BUCKET_TLS_DIR=./certs
+BUCKET_TLS_CERT=/certs/fullchain.pem
+BUCKET_TLS_KEY=/certs/privkey.pem
 BUCKET_MAILCOW_URL=https://mail-admin.example.com
 BUCKET_MAILCOW_API_KEY=your-read-write-api-key
 BUCKET_IMAP_HOST=mail.example.com
@@ -79,6 +84,8 @@ BUCKET_ADMIN_EMAIL=you@example.com
 `BUCKET_MAILCOW_URL` is the **web UI's HTTPS origin**, without `/api/v1`. `BUCKET_IMAP_HOST` is the **mail server's IMAP hostname**. They can be different. All connections must have valid, trusted TLS certificates. Sending defaults to the IMAP hostname on port 587 with required STARTTLS; use `BUCKET_SMTP_HOST`, `BUCKET_SMTP_PORT`, and `BUCKET_SMTP_SECURITY=tls` for a different server or implicit TLS on port 465.
 
 The administrator email must be a full, existing mailbox address, **not** the Mailcow web administrator username.
+
+Place your full certificate chain and PEM private key in `certs/fullchain.pem` and `certs/privkey.pem`. The certificate must cover the hostname in `BUCKET_PUBLIC_URL`. The container runs as user `10001`, which must be able to read these files; keep the private key restricted to that user. Use your certificate manager’s renewal hook to update them and reload Bucket. [Certificate setup and renewal](docs/operations.md#bucket-tls-certificates) has the details.
 
 ### 3. Start it
 
@@ -95,7 +102,7 @@ docker compose pull
 docker compose up -d
 ```
 
-Point your HTTPS reverse proxy at Bucket's port `8080`. The default host binding is `127.0.0.1:8080`; a container-based proxy such as Nginx Proxy Manager should use a shared proxy network and forward to `bucket:8080`. See the [operations guide](docs/operations.md#nginx-proxy-manager-in-docker) for that configuration.
+Point your reverse proxy at **HTTPS** on Bucket's port `8080` and enable upstream certificate verification. The default host binding is `127.0.0.1:8080`; a container-based proxy such as Nginx Proxy Manager should use a shared proxy network and forward to `bucket:8080`. See the [operations guide](docs/operations.md#nginx-proxy-manager-in-docker) for that configuration.
 
 ### 4. Choose who can use it
 

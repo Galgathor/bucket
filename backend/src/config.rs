@@ -14,7 +14,8 @@ pub struct Config {
     pub admin: String,
     pub database: String,
     pub frontend: String,
-    pub secure: bool,
+    pub tls_cert: String,
+    pub tls_key: String,
     pub bind: String,
     pub session_hours: i64,
     pub ca_cert: Option<String>,
@@ -28,25 +29,12 @@ impl Config {
         let mailcow_url = required("BUCKET_MAILCOW_URL")?
             .trim_end_matches('/')
             .to_owned();
-        for (name, value, dev) in [
-            ("BUCKET_PUBLIC_URL", &public_url, true),
-            ("BUCKET_MAILCOW_URL", &mailcow_url, false),
-        ] {
-            let url =
-                url::Url::parse(value).map_err(|_| format!("{name} must be an HTTPS origin"))?;
-            let localhost = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-            if url.host_str().is_none()
-                || url.path() != "/"
-                || url.query().is_some()
-                || url.fragment().is_some()
-                || !url.username().is_empty()
-                || url.password().is_some()
-                || (url.scheme() != "https" && !(dev && localhost && url.scheme() == "http"))
-            {
-                return Err(format!(
-                    "{name} must be an HTTPS origin (localhost HTTP is allowed for development)"
-                ));
-            }
+        validate_https_origin("BUCKET_PUBLIC_URL", &public_url)?;
+        validate_https_origin("BUCKET_MAILCOW_URL", &mailcow_url)?;
+        let tls_cert = required("BUCKET_TLS_CERT")?;
+        let tls_key = required("BUCKET_TLS_KEY")?;
+        if tls_cert.trim().is_empty() || tls_key.trim().is_empty() {
+            return Err("BUCKET_TLS_CERT and BUCKET_TLS_KEY must point to PEM files".into());
         }
         let api_key = required("BUCKET_MAILCOW_API_KEY")?;
         if api_key.len() < 10 {
@@ -82,7 +70,8 @@ impl Config {
             return Err("Invalid SMTP port".into());
         }
         Ok(Self {
-            secure: public_url.starts_with("https:"),
+            tls_cert,
+            tls_key,
             public_url,
             mailcow_url,
             api_key,
@@ -99,11 +88,50 @@ impl Config {
             bind: env::var("BUCKET_BIND").unwrap_or("0.0.0.0:8080".into()),
         })
     }
-    pub fn cookie(&self) -> &str {
-        if self.secure {
-            "__Host-bucket"
-        } else {
-            "bucket-dev"
+}
+
+pub fn validate_https_origin(name: &str, value: &str) -> Result<(), String> {
+    let invalid = || {
+        format!("{name} must be an HTTPS origin without credentials, a path, query, or fragment")
+    };
+    let url = url::Url::parse(value).map_err(|_| invalid())?;
+    if url.scheme() != "https"
+        || url.host_str().is_none()
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_https_origin;
+
+    #[test]
+    fn public_and_mailcow_origins_require_https_even_on_loopback() {
+        for origin in [
+            "http://localhost:5173",
+            "http://127.0.0.1",
+            "http://[::1]",
+            "http://bucket.example.com",
+            "https://user:password@example.com",
+            "https://example.com/api",
+            "https://example.com?x=1",
+            "https://example.com/#fragment",
+        ] {
+            assert!(validate_https_origin("test", origin).is_err(), "{origin}");
+        }
+        for origin in [
+            "https://localhost:5173",
+            "https://bucket.example.com",
+            "https://[::1]:8080",
+        ] {
+            assert!(validate_https_origin("test", origin).is_ok(), "{origin}");
         }
     }
 }

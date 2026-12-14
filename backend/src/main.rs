@@ -1,4 +1,4 @@
-use bucket::{App, config::Config, router};
+use bucket::{App, config::Config, router, transport};
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
@@ -11,6 +11,18 @@ async fn main() {
         eprintln!("Configuration error: {e}");
         std::process::exit(1)
     });
+    if std::env::args().nth(1).as_deref() == Some("healthcheck") {
+        if let Err(message) = transport::healthcheck(&config).await {
+            eprintln!("{message}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    let tls = transport::tls_config(&config).await.unwrap_or_else(|e| {
+        eprintln!("Configuration error: {e}");
+        std::process::exit(1)
+    });
+    transport::reload_on_signal(config.clone(), tls.clone()).expect("TLS renewal signal handler");
     if let Some(parent) = std::path::Path::new(&config.database).parent() {
         std::fs::create_dir_all(parent).expect("create data directory");
     }
@@ -27,17 +39,20 @@ async fn main() {
             sending.cleanup(&database);
         }
     });
-    let listener = tokio::net::TcpListener::bind(&config.bind)
+    let listener = std::net::TcpListener::bind(&config.bind).expect("bind HTTPS listener");
+    listener
+        .set_nonblocking(true)
+        .expect("nonblocking listener");
+    let handle = axum_server::Handle::new();
+    let shutdown_handle = handle.clone();
+    tokio::spawn(async move {
+        shutdown().await;
+        shutdown_handle.graceful_shutdown(Some(std::time::Duration::from_secs(35)));
+    });
+    tracing::info!(bind=%config.bind,"Bucket HTTPS listener is ready");
+    transport::serve(listener, router(app), tls, handle)
         .await
-        .expect("bind listener");
-    tracing::info!(bind=%config.bind,"Bucket is ready");
-    axum::serve(
-        listener,
-        router(app).into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown())
-    .await
-    .expect("HTTP server");
+        .expect("HTTPS server");
 }
 async fn shutdown() {
     #[cfg(unix)]

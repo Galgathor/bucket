@@ -24,6 +24,6 @@ USER 10001:10001
 WORKDIR /app
 ENV BUCKET_BIND=0.0.0.0:8080 BUCKET_DATABASE=/data/bucket.db BUCKET_FRONTEND_DIR=/app/static RUST_LOG=bucket=info
 EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD curl --fail --silent http://127.0.0.1:8080/api/health || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD ["/usr/local/bin/bucket", "healthcheck"]
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["/usr/local/bin/bucket"]

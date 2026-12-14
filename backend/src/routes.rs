@@ -108,38 +108,31 @@ async fn security(State(app): State<App>, request: Request, next: Next) -> Respo
             HeaderValue::from_static(v),
         );
     }
-    if app.config.secure {
-        h.insert(
-            "strict-transport-security",
-            HeaderValue::from_static("max-age=31536000"),
-        );
-    }
+    h.insert(
+        "strict-transport-security",
+        HeaderValue::from_static("max-age=31536000"),
+    );
     response
 }
-fn session_cookie(app: &App, headers: &HeaderMap) -> Option<String> {
+fn session_cookie(headers: &HeaderMap) -> Option<String> {
     headers
         .get("cookie")?
         .to_str()
         .ok()?
         .split(';')
         .filter_map(|c| c.trim().split_once('='))
-        .find(|(k, _)| *k == app.config.cookie())
+        .find(|(k, _)| *k == "__Host-bucket")
         .map(|(_, v)| v.to_owned())
 }
-fn cookie(app: &App, value: &str, age: i64) -> String {
-    format!(
-        "{}={}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}{}",
-        app.config.cookie(),
-        value,
-        age,
-        if app.config.secure { "; Secure" } else { "" }
-    )
+fn cookie(value: &str, age: i64) -> String {
+    format!("__Host-bucket={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age={age}; Secure")
 }
+
 fn unauthorized() -> Error {
     Error::new(StatusCode::UNAUTHORIZED, "Sign in to continue.")
 }
 async fn authenticated(app: &App, headers: &HeaderMap, mutation: bool) -> Result<(User, Session)> {
-    let value = session_cookie(app, headers).ok_or_else(unauthorized)?;
+    let value = session_cookie(headers).ok_or_else(unauthorized)?;
     if value.len() != 64 {
         return Err(unauthorized());
     }
@@ -319,7 +312,7 @@ async fn login(
     }
     app.db
         .bind_identity(&normalized, &mailcow::identity(&mailbox))?;
-    if let Some(old) = session_cookie(&app, &headers) {
+    if let Some(old) = session_cookie(&headers) {
         app.db.delete_session(&hash(&old))?;
         app.inbox.remove(&hash(&old));
         app.sending.remove(&hash(&old));
@@ -357,7 +350,7 @@ async fn login(
             .into_response();
     response.headers_mut().insert(
         "set-cookie",
-        cookie(&app, &value, app.config.session_hours * 3600)
+        cookie(&value, app.config.session_hours * 3600)
             .parse()
             .map_err(|_| Error::internal())?,
     );
@@ -365,7 +358,7 @@ async fn login(
 }
 async fn logout(State(app): State<App>, headers: HeaderMap) -> Result<Response> {
     // Allow logout even if the user's mailbox has just been removed.
-    if let Some(value) = session_cookie(&app, &headers)
+    if let Some(value) = session_cookie(&headers)
         && let Some(session) = app.db.session(&hash(&value))?
     {
         if headers.get("x-csrf-token").and_then(|v| v.to_str().ok()) != Some(&session.csrf) {
@@ -378,7 +371,7 @@ async fn logout(State(app): State<App>, headers: HeaderMap) -> Result<Response> 
     let mut response = Json(json!({"ok":true})).into_response();
     response.headers_mut().insert(
         "set-cookie",
-        cookie(&app, "", 0).parse().map_err(|_| Error::internal())?,
+        cookie("", 0).parse().map_err(|_| Error::internal())?,
     );
     Ok(response)
 }

@@ -8,6 +8,7 @@ pub mod model;
 mod routes;
 pub mod sending;
 mod service;
+pub mod transport;
 use rand::RngCore;
 pub use routes::router;
 use sha2::{Digest, Sha256};

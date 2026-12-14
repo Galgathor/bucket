@@ -11,6 +11,12 @@ services:
       BUCKET_FRONTEND_DIR: /app/static
     volumes:
       - bucket-data:/data
+      - type: bind
+        source: ${BUCKET_TLS_DIR:-./certs}
+        target: /certs
+        read_only: true
+        bind:
+          create_host_path: false
     ports:
       - "${BUCKET_LISTEN_ADDRESS:-127.0.0.1}:${BUCKET_PORT:-8080}:8080"
     read_only: true

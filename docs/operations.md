@@ -7,6 +7,7 @@ Detailed setup, maintenance, development, and troubleshooting notes. Run command
 1. In Mailcow, create a **read-write administrator API key** under **System → Configuration → Access → Administrators → API**. Restrict it to the public outbound IP of the Bucket server. Bucket and Mailcow do not need a shared Docker network.
 2. Copy `.env.example` to `.env` and set:
    - `BUCKET_PUBLIC_URL`: Bucket’s external HTTPS origin.
+   - `BUCKET_TLS_CERT` and `BUCKET_TLS_KEY`: PEM paths inside the container. `BUCKET_TLS_DIR` is the host certificate directory mounted read-only at `/certs`; see [certificate setup](#bucket-tls-certificates).
    - `BUCKET_MAILCOW_URL` and `BUCKET_MAILCOW_API_KEY`.
    - `BUCKET_IMAP_HOST`: Mailcow’s certificate-valid IMAP hostname (implicit TLS, port 993 by default).
    - `BUCKET_ADMIN_EMAIL`: an existing, active Mailcow mailbox using local authentication. This identity is the **only administrator**. It still authenticates through IMAP; there is no separate administrator password.
@@ -19,7 +20,7 @@ Detailed setup, maintenance, development, and troubleshooting notes. Run command
    docker compose up -d
    ```
 
-4. Configure an HTTPS reverse proxy for `BUCKET_PUBLIC_URL`, forwarding to `http://127.0.0.1:8080`. Preserve the `Host` header. Do not cache `/api/` responses. No WebSocket configuration is needed.
+4. Configure an HTTPS reverse proxy for `BUCKET_PUBLIC_URL`, forwarding to `https://127.0.0.1:8080`, with SNI and upstream certificate verification for the hostname in `BUCKET_PUBLIC_URL`. Preserve the `Host` header. Do not cache `/api/` responses. No WebSocket configuration is needed.
 5. Sign in as the configured administrator. The first sign-in opens **Settings**. Test the connection, select allowed domains, and save the defaults. Under **People**, add the existing mailbox accounts allowed to sign in. Choose individual limits only when needed.
 
 All ordinary users must be explicitly allowed. Creating a mailbox does not automatically give it access to Bucket. The primary sign-in mailbox is shown as a destination, but Bucket does not take ownership of it or import existing Mailcow addresses.
@@ -43,7 +44,37 @@ networks:
     external: true
 ```
 
-Forward the proxy host to `bucket:8080`, scheme `http`, and enable SSL with forced HTTPS. The default host mapping remains loopback-only. Alternatively, bind `BUCKET_LISTEN_ADDRESS` to a private host address reachable only by the proxy and restrict it with your firewall. Do not expose port 8080 directly to the internet.
+Forward the proxy host to `bucket:8080`, scheme **`https`**, and enable SSL with forced HTTPS. In the proxy host’s Advanced configuration, enable certificate verification and set SNI to the certificate’s hostname (replace `bucket.example.com`):
+
+```nginx
+proxy_ssl_server_name on;
+proxy_ssl_name bucket.example.com;
+proxy_ssl_verify on;
+proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+proxy_ssl_verify_depth 3;
+```
+
+The CA bundle path must exist inside the proxy container. For a private CA, mount and use a bundle containing its root certificate. See [Nginx’s upstream TLS directives](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_ssl_verify). Do not turn verification off to work around hostname or trust errors. Keep port 80 redirects at the proxy; Bucket itself has no HTTP redirect listener.
+
+The default host mapping remains loopback-only. Alternatively, bind `BUCKET_LISTEN_ADDRESS` to a private host address reachable only by the proxy and restrict it with your firewall. Do not expose port 8080 directly to the internet.
+
+## Bucket TLS certificates
+
+This is required for both fresh installs and upgrades. Bucket accepts TLS connections only, including from a reverse proxy and on loopback. `BUCKET_PUBLIC_URL` must use HTTPS. Proxy headers cannot enable a plaintext connection, and cookies always use `Secure` with a `__Host-` prefix.
+
+Provide a certificate for the exact public hostname and its matching, unencrypted PEM private key. A public certificate or a private-CA certificate is supported; the reverse proxy must trust its issuer. Compose mounts the **directory** read-only so renewed files can be replaced without recreating the mount. For example, copy files from your certificate manager:
+
+```sh
+install -d -m 0755 certs
+sudo install -o 10001 -g 10001 -m 0644 /path/to/fullchain.pem certs/fullchain.pem
+sudo install -o 10001 -g 10001 -m 0600 /path/to/privkey.pem certs/privkey.pem
+```
+
+Set `BUCKET_TLS_DIR=./certs`, `BUCKET_TLS_CERT=/certs/fullchain.pem`, and `BUCKET_TLS_KEY=/certs/privkey.pem`. If mounting a certificate manager’s directory instead, include any symlink targets within the mount and ensure user `10001` has read access. Do not change permissions on another application’s private keys casually; a dedicated copy with a renewal hook is usually simpler. Certificates and keys are excluded from Git and the Docker build context, except public test fixtures.
+
+After renewal, update both files and run `docker compose kill --signal HUP bucket`. Valid files replace the certificate for new connections without disconnecting sessions. A failed reload logs a safe error and retains the previous certificate. A restart also loads renewed files. Missing or mismatched files prevent startup; an expired or wrong-host certificate fails verified clients and container health. Bucket does not issue or renew certificates itself.
+
+The built-in `bucket healthcheck` command verifies HTTPS locally with the mounted certificate chain and the configured public hostname. It bypasses DNS and outbound proxies, preserves SNI, checks `/api/health`, and never disables certificate validation.
 
 ## Authentication and Mailcow requirements
 
@@ -90,7 +121,7 @@ Before upgrading, stop Bucket and back up the entire data volume (including SQLi
 
 Changing `BUCKET_ADMIN_EMAIL` transfers administrative rights at the next request; it does not grant the old identity permanent admin rights. Removing access does not remove owned-address records; reassign them as needed.
 
-Health is available at `/api/health`. It checks the application database without calling Mailcow, so an upstream outage does not restart a healthy Bucket process. Logs go to stdout/stderr; Compose rotates them. Shutdown drains HTTP requests on SIGTERM. Restrict access to logs and backups because they contain email addresses.
+Health is available at `/api/health`. It checks the application database without calling Mailcow, so an upstream outage does not restart a healthy Bucket process. Logs go to stdout/stderr; Compose rotates them. Shutdown drains HTTPS requests on SIGTERM. Restrict access to logs and backups because they contain email addresses.
 
 Authentication limits persist in SQLite (10 attempts per account / 15 minutes, 100 per connecting peer / 15 minutes). Bucket ignores untrusted forwarded IP headers; behind a proxy the peer limit is shared. Apply per-client sign-in limits at the reverse proxy if needed. Production cookies are Secure, HttpOnly, SameSite=Strict with a `__Host-` prefix, absolute expiry, and session-bound CSRF tokens. Mutations also require the exact configured Origin.
 
@@ -132,7 +163,9 @@ npx playwright install --with-deps chromium
 npm run test:e2e
 ```
 
-To run locally, export the essential `BUCKET_*` variables, use `BUCKET_PUBLIC_URL=http://localhost:5173`, `BUCKET_DATABASE=./local.db`, and `BUCKET_BIND=127.0.0.1:8080`. Start `cargo run --manifest-path backend/Cargo.toml` and `cd frontend && npm run dev -- --host localhost`. Vite proxies `/api` to the backend. HTTP is allowed only for a localhost public URL; API and IMAP connections always require verified TLS. Never expose the development server publicly.
+To run locally, use a locally trusted development certificate for `localhost` (for example, one issued by your development CA). Export the essential `BUCKET_*` variables plus `BUCKET_TLS_CERT` and `BUCKET_TLS_KEY` as **host filesystem paths**, set `BUCKET_PUBLIC_URL=https://localhost:5173`, `BUCKET_DATABASE=./local.db`, and `BUCKET_BIND=127.0.0.1:8080`. Start `cargo run --manifest-path backend/Cargo.toml` and `cd frontend && npm run dev -- --host localhost`. Vite serves HTTPS and proxies `/api` to `https://localhost:8080` with certificate verification using the configured certificate chain. Both browser and backend must trust the development certificate. Never expose the development server publicly.
+
+Playwright explicitly starts an isolated loopback HTTP fixture server with `BUCKET_E2E_FIXTURES=1`; its API requests are intercepted, and it has no proxy connection to Bucket or Mailcow. This setting only affects Vite’s test harness. It cannot enable HTTP in the backend or bypass production authentication.
 
 Backend tests run against an HTTP Mailcow contract fixture, with separate real-TLS IMAP acceptance, rejection and untrusted-certificate tests. Browser tests use intercepted API fixtures. There is no production mock mode or authentication bypass. A live deployment still needs verification against your actual Mailcow version, credentials, certificates and API allowlist.
 

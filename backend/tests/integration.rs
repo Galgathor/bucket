@@ -167,7 +167,8 @@ impl Fixture {
             admin: "admin@example.com".into(),
             database: dir.path().join("bucket.db").to_string_lossy().into(),
             frontend: dir.path().to_string_lossy().into(),
-            secure: true,
+            tls_cert: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/https-cert.pem").into(),
+            tls_key: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/https-key.pem").into(),
             bind: "127.0.0.1:0".into(),
             session_hours: 12,
             ca_cert: None,
@@ -1988,4 +1989,119 @@ async fn sending_validates_inputs_csrf_and_rate_limits_before_submission() {
             .unwrap(),
         0
     );
+}
+
+#[tokio::test]
+async fn https_listener_rejects_plaintext_even_with_forwarded_headers() {
+    let mut f = Fixture::new().await;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut config = (*f.app.config).clone();
+    config.public_url = format!("https://localhost:{}", addr.port());
+    config.bind = addr.to_string();
+    f.app.config = Arc::new(config.clone());
+    let tls = bucket::transport::tls_config(&config).await.unwrap();
+    let handle = axum_server::Handle::new();
+    let server_handle = handle.clone();
+    let app = bucket::router(f.app.clone());
+    let server = tokio::spawn(bucket::transport::serve(
+        listener,
+        app,
+        tls.clone(),
+        server_handle,
+    ));
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .add_root_certificate(
+            reqwest::Certificate::from_pem(include_bytes!("fixtures/https-cert.pem")).unwrap(),
+        )
+        .timeout(std::time::Duration::from_secs(3))
+        .build()
+        .unwrap();
+    let response = client
+        .get(format!("{}/api/health", config.public_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()["strict-transport-security"],
+        "max-age=31536000"
+    );
+    assert!(bucket::transport::healthcheck(&config).await.is_ok());
+    assert!(
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("{}/api/health", config.public_url))
+            .send()
+            .await
+            .is_err()
+    );
+    let mut wrong_host = config.clone();
+    wrong_host.public_url = "https://wrong.example.com".into();
+    assert!(bucket::transport::healthcheck(&wrong_host).await.is_err());
+    assert!(
+        client
+            .post(format!("http://localhost:{}/api/login", addr.port()))
+            .header("x-forwarded-proto", "https")
+            .header("forwarded", "proto=https;host=localhost")
+            .header("origin", &config.public_url)
+            .json(&json!({"email":"alice@example.com","password":"test-only"}))
+            .send()
+            .await
+            .is_err()
+    );
+    assert_eq!(f.auth.calls.load(Ordering::SeqCst), 0);
+    // A bad renewal must leave the already loaded certificate serving requests.
+    assert!(
+        tls.reload_from_pem_file(&config.tls_cert, "missing-key.pem")
+            .await
+            .is_err()
+    );
+    assert!(bucket::transport::healthcheck(&config).await.is_ok());
+    handle.graceful_shutdown(Some(std::time::Duration::from_secs(1)));
+    tokio::time::timeout(std::time::Duration::from_secs(5), server)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
+#[test]
+fn startup_requires_https_origins_and_explicit_tls_files() {
+    for (origin, cert, expected) in [
+        (
+            "http://localhost:5173",
+            None,
+            "BUCKET_PUBLIC_URL must be an HTTPS origin",
+        ),
+        (
+            "https://localhost:5173",
+            None,
+            "BUCKET_TLS_CERT is required",
+        ),
+        (
+            "https://localhost:5173",
+            Some("missing-cert.pem"),
+            "BUCKET_TLS_KEY is required",
+        ),
+    ] {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_bucket"));
+        cmd.env_clear()
+            .env("BUCKET_PUBLIC_URL", origin)
+            .env("BUCKET_MAILCOW_URL", "https://mail.invalid");
+        if let Some(cert) = cert {
+            cmd.env("BUCKET_TLS_CERT", cert);
+        }
+        let output = cmd.output().unwrap();
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(expected),
+            "{:?}",
+            output.stderr
+        );
+    }
 }
