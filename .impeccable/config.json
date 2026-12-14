@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "frontend/src/style.css"
+        ],
+        "createdAt": "2026-12-14T14:36:41.607Z",
+        "reason": "Agent review: .mail-row.unread uses a functional unread-state marker on flat email rows, not a decorative stripe on a rounded card; preserve the existing mail-reader status design."
+      }
+    ]
+  }
+}
