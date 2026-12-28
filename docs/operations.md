@@ -139,6 +139,12 @@ Authentication limits persist in SQLite (10 attempts per account / 15 minutes, 1
 
 `.gitea/workflows/build.yaml` runs Rust formatting, Clippy, security/operation integration tests, frontend tests/build, desktop/mobile browser tests and a production container build. Checks run on pushes to every branch. Opening a pull request does not start a duplicate run. Only pushes to `main`, including merges, publish images after all checks pass. Tag pushes do not trigger this workflow.
 
+On a non-main branch the workflow runs all checks, builds one OCI archive, loads it into Docker for smoke testing and uploads the archive and its checksum as a Gitea Actions artifact for seven days. The workflow does not log in to either registry on feature branches. Treat artifact visibility as repository visibility, not a private registry. Allow only trusted users to push branches and change workflows: step conditions do not protect repository secrets from someone who can rewrite CI itself.
+
+On `main`, Bucket looks for a successful same-repository branch push from this workflow within the past seven days. The candidate commit’s **Git tree** must match `HEAD` exactly, including the workflow itself. An unavailable, expired, corrupt or mismatched artifact causes a full verification and build instead. Both paths smoke-test the archive before publication; a failed smoke test stops publication. The runner needs read access to the Actions API and the run’s artifact download route. This workflow uses the v3 artifact action supported by the existing Gitea runner.
+
+`VERSION` defines the release line, initially `v0.5`. The first commit on `main` introducing that line publishes `v0.5`. Each subsequent first-parent commit increments the patch (`v0.5.1`, `v0.5.2`, …). Use merge commits or squash merges for one increment per PR. Direct commits count too; failed builds can leave gaps. Rerunning a commit retains its number. Change `VERSION` to start another line and update the Cargo and npm base versions alongside it. Patch numbers are registry tags, not changes to the tested binary or Git tags. Do not rewrite `main` history.
+
 Configure the existing secrets exactly as named:
 
 | Secret | Value |
@@ -149,14 +155,14 @@ Configure the existing secrets exactly as named:
 | `GHCR_USERNAME` | GitHub account username; also used as the GHCR image namespace |
 | `GHCR_TOKEN` | GitHub personal access token (classic) with `write:packages`; authorize organization SSO if required |
 
-Images use Gitea’s `{registry}/{owner}/{image}` convention; owner and repository names are lowercased. For this repository: `${CONTAINER_REGISTRY}/galgathor/bucket`. Each successful `main` build gets `sha-<full commit>` and `latest`. Prefer immutable commit tags for controlled deployments.
+Images use Gitea’s `{registry}/{owner}/{image}` convention; owner and repository names are lowercased. For this repository: `${CONTAINER_REGISTRY}/galgathor/bucket`. Each successful `main` build gets `sha-<full commit>` and its release number. Only the current tip updates `latest`. Prefer immutable commit tags for controlled deployments.
 
-The same build is also published to `ghcr.io/<lowercase-GHCR_USERNAME>/bucket`, with the same commit and `latest` tags. Both registry logins must succeed before the shared Buildx publication step runs; it builds once and pushes both tag sets. There is no atomic transaction across registries, so a network failure can leave one published before the job fails. Registry build caching remains in Gitea.
+The same build is also published to `ghcr.io/<lowercase-GHCR_USERNAME>/bucket`, with matching tags. Skopeo copies the OCI manifest with digest preservation and checks each destination. It refuses to replace an existing commit or release tag with a different digest. Cross-registry publication is not atomic; a retry after partial failure needs the same candidate.
 
 GHCR publication runs from Gitea using the explicit `GHCR_USERNAME` and `GHCR_TOKEN` secrets, not Gitea’s job token. The GitHub account must be able to write the target package. New GHCR packages are private by default: change package visibility in GitHub if you want anonymous public pulls. See [GitHub’s Container registry documentation](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry). Compose uses `ghcr.io/galgathor/bucket:latest` directly. Edit the `image` field in `compose.yaml` to select another registry or pin a version; authenticate with `docker login ghcr.io` for private packages. These publishing credentials belong in Actions secrets, not Bucket’s runtime `.env`.
 
 
-The `ubuntu-latest` label is a **Gitea runner label**, not a dependency on GitHub-hosted machines. Map it to a Linux runner with Git, Node 20+ for JavaScript actions, Bash, a Docker CLI and a working Docker daemon/socket. A common act_runner image is `catthehacker/ubuntu:act-22.04`. The runner must be allowed to install build/browser packages and reach GitHub action sources, crates.io, npm, Docker Hub and your registry. Buildx uses registry caching; no GitHub cache service is required. Enable Actions on the repository. Configure the runner label/network/socket on your Gitea installation if its defaults differ.
+The `ubuntu-latest` label is a **Gitea runner label**, not a dependency on GitHub-hosted machines. Map it to a Linux runner with Git, Node 20+ for JavaScript actions, Bash, a Docker CLI and a working Docker daemon/socket. A common act_runner image is `catthehacker/ubuntu:act-22.04`. The runner must be allowed to install build/browser packages and reach GitHub action sources, crates.io, npm, Docker Hub and your registry. Buildx exports a single-platform OCI archive. Skopeo and Python 3 are installed by the workflow. Enable Actions on the repository. Configure the runner label/network/socket on your Gitea installation if its defaults differ.
 
 ## Development
 

@@ -29,6 +29,14 @@ test('rejects output injection through context values', () => {
   assert.throws(() => imageNames({ ...base, COMMIT: 'invalid' }));
 });
 
+test('main publishes a validated release number to both registries', () => {
+  for (const VERSION of ['v0.5', 'v0.5.1', 'v0.5.10']) {
+    const names = publicationNames({...base, VERSION, GHCR_USERNAME:'github-user'});
+    assert.equal(names.tags.split(',').filter(tag => tag.endsWith(`:${VERSION}`)).length, 2);
+  }
+  assert.throws(() => publicationNames({...base, VERSION:'latest', GHCR_USERNAME:'github-user'}));
+});
+
 test('publishes matching commit and latest tags to Gitea and GHCR', () => {
   const names=publicationNames({...base,GHCR_USERNAME:' GitHub-User '});
   assert.deepEqual(names.tags.split(','),[
