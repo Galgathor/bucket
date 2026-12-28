@@ -31,8 +31,9 @@ impl Config {
             .to_owned();
         validate_https_origin("BUCKET_PUBLIC_URL", &public_url)?;
         validate_https_origin("BUCKET_MAILCOW_URL", &mailcow_url)?;
-        let tls_cert = required("BUCKET_TLS_CERT")?;
-        let tls_key = required("BUCKET_TLS_KEY")?;
+        let tls_cert =
+            env::var("BUCKET_TLS_CERT").unwrap_or_else(|_| "/certs/fullchain.pem".into());
+        let tls_key = env::var("BUCKET_TLS_KEY").unwrap_or_else(|_| "/certs/privkey.pem".into());
         if tls_cert.trim().is_empty() || tls_key.trim().is_empty() {
             return Err("BUCKET_TLS_CERT and BUCKET_TLS_KEY must point to PEM files".into());
         }

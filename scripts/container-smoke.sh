@@ -15,20 +15,22 @@ trap cleanup EXIT
 # Stream fixtures through the Docker API: the daemon may run outside the CI
 # runner and cannot bind-mount paths from the runner's filesystem.
 tar -C "$fixtures" -cf - https-cert.pem https-key.pem | docker run --rm -i \
-  --name "$cert_loader" --user 0:0 --network none --read-only \
-  --cap-drop ALL --cap-add CHOWN --security-opt no-new-privileges \
+  --name "$cert_loader" --network none --read-only \
+  --cap-drop ALL --security-opt no-new-privileges \
   --mount "type=volume,src=$cert_volume,dst=/certs" --entrypoint sh "$image" -ec '
     tar --no-same-owner --no-same-permissions -xf - -C /certs
-    chmod 0750 /certs
     chmod 0444 /certs/https-cert.pem
     chmod 0400 /certs/https-key.pem
-    chown 10001:10001 /certs/https-cert.pem /certs/https-key.pem /certs
   '
 start() {
+  local tls=(--mount "type=volume,src=$cert_volume,dst=/certs,readonly"
+    -e BUCKET_TLS_CERT=/certs/https-cert.pem -e BUCKET_TLS_KEY=/certs/https-key.pem)
+  if [[ ${1:-} == managed ]]; then
+    tls=(--mount "type=volume,src=$cert_volume,dst=/certs")
+  fi
   docker run -d --name "$name" --read-only --cap-drop ALL --security-opt no-new-privileges \
     --tmpfs /tmp:size=16m --mount "type=volume,src=$volume,dst=/data" \
-    --mount "type=volume,src=$cert_volume,dst=/certs,readonly" \
-    -e BUCKET_TLS_CERT=/certs/https-cert.pem -e BUCKET_TLS_KEY=/certs/https-key.pem \
+    "${tls[@]}" \
     -e BUCKET_PUBLIC_URL=https://localhost \
     -e BUCKET_MAILCOW_URL=https://mail.invalid \
     -e BUCKET_MAILCOW_API_KEY=test-only-key-not-a-real-secret \
@@ -58,4 +60,15 @@ docker rm "$name" >/dev/null
 start
 test "$(docker exec "$name" cat /data/smoke-marker)" = persistent
 docker exec "$name" test -s /data/bucket.db
+docker stop --time 45 "$name" >/dev/null
+docker rm "$name" >/dev/null
+# A fresh volume must inherit the image's non-root ownership.
+docker volume rm "$cert_volume" >/dev/null
+start managed
+pair=$(docker exec "$name" sha256sum /certs/fullchain.pem /certs/privkey.pem)
+test "$(docker exec "$name" stat -c %a /certs/privkey.pem)" = 600
+docker stop --time 45 "$name" >/dev/null
+docker rm "$name" >/dev/null
+start managed
+test "$(docker exec "$name" sha256sum /certs/fullchain.pem /certs/privkey.pem)" = "$pair"
 echo 'HTTPS enforcement, certificate reload, container health, static assets, non-root runtime, restart, and persistence passed.'

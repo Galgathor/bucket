@@ -1992,6 +1992,58 @@ async fn sending_validates_inputs_csrf_and_rate_limits_before_submission() {
 }
 
 #[tokio::test]
+async fn missing_tls_pair_is_created_once_at_custom_paths() {
+    let f = Fixture::new().await;
+    let mut config = (*f.app.config).clone();
+    let dir = tempfile::tempdir().unwrap();
+    config.public_url = "https://bucket.example.org:8443".into();
+    config.tls_cert = dir.path().join("nested/cert.pem").display().to_string();
+    config.tls_key = dir.path().join("key.pem").display().to_string();
+    let load = || bucket::transport::tls_config(&config);
+    load().await.unwrap();
+    let cert = std::fs::read(&config.tls_cert).unwrap();
+    let key = std::fs::read(&config.tls_key).unwrap();
+    load().await.unwrap();
+    assert_eq!(cert, std::fs::read(&config.tls_cert).unwrap());
+    assert!(key == std::fs::read(&config.tls_key).unwrap());
+    std::fs::remove_file(&config.tls_key).unwrap();
+    assert!(load().await.is_err());
+    assert_eq!(cert, std::fs::read(&config.tls_cert).unwrap());
+}
+
+#[tokio::test]
+async fn only_generated_certificates_follow_public_host_changes() {
+    let f = Fixture::new().await;
+    let mut config = (*f.app.config).clone();
+    let dir = tempfile::tempdir().unwrap();
+    let manual = std::fs::read(&config.tls_cert).unwrap();
+    let manual_key = std::fs::read(&config.tls_key).unwrap();
+    config.tls_cert = dir.path().join("cert.pem").display().to_string();
+    config.tls_key = dir.path().join("key.pem").display().to_string();
+    config.public_url = "https://bucket.example.org:8443".into();
+    bucket::transport::tls_config(&config).await.unwrap();
+    let original = std::fs::read(&config.tls_cert).unwrap();
+    let cert = openssl::x509::X509::from_pem(&original).unwrap();
+    assert_eq!(
+        cert.subject_alt_names().unwrap()[0].dnsname(),
+        Some("bucket.example.org")
+    );
+    config.public_url = "https://127.0.0.1".into();
+    bucket::transport::tls_config(&config).await.unwrap();
+    let updated = std::fs::read(&config.tls_cert).unwrap();
+    let cert = openssl::x509::X509::from_pem(&updated).unwrap();
+    assert_eq!(
+        cert.subject_alt_names().unwrap()[0].ipaddress(),
+        Some([127, 0, 0, 1].as_slice())
+    );
+    std::fs::write(&config.tls_cert, &manual).unwrap();
+    std::fs::write(&config.tls_key, &manual_key).unwrap();
+    bucket::transport::tls_config(&config).await.unwrap();
+    assert_eq!(manual, std::fs::read(&config.tls_cert).unwrap());
+    assert!(manual_key == std::fs::read(&config.tls_key).unwrap());
+}
+
+#[tokio::test]
 async fn https_listener_rejects_plaintext_even_with_forwarded_headers() {
     let mut f = Fixture::new().await;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2071,7 +2123,7 @@ async fn https_listener_rejects_plaintext_even_with_forwarded_headers() {
 }
 
 #[test]
-fn startup_requires_https_origins_and_explicit_tls_files() {
+fn startup_requires_https_origins_and_defaults_tls_paths() {
     for (origin, cert, expected) in [
         (
             "http://localhost:5173",
@@ -2081,12 +2133,12 @@ fn startup_requires_https_origins_and_explicit_tls_files() {
         (
             "https://localhost:5173",
             None,
-            "BUCKET_TLS_CERT is required",
+            "BUCKET_MAILCOW_API_KEY is required",
         ),
         (
             "https://localhost:5173",
-            Some("missing-cert.pem"),
-            "BUCKET_TLS_KEY is required",
+            Some(""),
+            "must point to PEM files",
         ),
     ] {
         let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_bucket"));

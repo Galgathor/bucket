@@ -192,6 +192,7 @@ dependencies = [
  "lettre",
  "mailparse",
  "native-tls",
+ "openssl",
  "rand 0.9.5",
  "regex",
  "reqwest",

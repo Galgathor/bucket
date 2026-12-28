@@ -1,9 +1,11 @@
+mod certificate;
 use crate::config::Config;
 use axum::Router;
 use axum_server::{Handle, tls_rustls::RustlsConfig};
 use std::{net::SocketAddr, time::Duration};
 
 pub async fn tls_config(config: &Config) -> Result<RustlsConfig, String> {
+    certificate::prepare(config).map_err(|e| format!("Cannot prepare TLS files: {e}"))?;
     RustlsConfig::from_pem_file(&config.tls_cert, &config.tls_key)
         .await
         .map_err(|_| "Cannot load Bucket TLS certificate and key. Check the PEM files, permissions, and that the key matches the certificate.".into())
@@ -72,6 +74,31 @@ pub async fn healthcheck(config: &Config) -> Result<(), String> {
 }
 
 pub fn reload_on_signal(config: Config, tls: RustlsConfig) -> std::io::Result<()> {
+    let settings = config.clone();
+    let live = tls.clone();
+    tokio::spawn(async move {
+        let mut pending = false;
+        loop {
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+            let config = settings.clone();
+            match tokio::task::spawn_blocking(move || certificate::refresh(&config)).await {
+                Ok(Ok(changed)) => pending |= changed,
+                _ => {
+                    tracing::error!("Cannot check Bucket certificate renewal; retrying in an hour");
+                    continue;
+                }
+            }
+            if pending {
+                pending = live
+                    .reload_from_pem_file(&settings.tls_cert, &settings.tls_key)
+                    .await
+                    .is_err();
+                if pending {
+                    tracing::error!("Cannot activate renewed certificate; retrying in an hour");
+                }
+            }
+        }
+    });
     #[cfg(unix)]
     {
         let mut hup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
