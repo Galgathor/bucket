@@ -17,14 +17,20 @@ export function registryHost(value = '') {
   return authority;
 }
 
-export function imageNames({ REGISTRY, REPOSITORY = '', COMMIT = '', REF = '', DEFAULT_BRANCH = '' }) {
+export function imageNames({ REGISTRY, REPOSITORY = '', COMMIT = '', REF = '', DEFAULT_BRANCH = '', VERSION }) {
   const registry = registryHost(REGISTRY);
   const repository = REPOSITORY.toLowerCase();
   if (!/^[a-z0-9]+(?:[._-][a-z0-9]+)*\/[a-z0-9]+(?:[._-][a-z0-9]+)*$/.test(repository)) throw new Error('The repository must have a valid owner/name for container publication.');
   if (!/^[a-f0-9]{40,64}$/.test(COMMIT)) throw new Error('A valid commit SHA is required for container publication.');
   const image = `${registry}/${repository}`;
   const tags = [`${image}:sha-${COMMIT}`];
-  if (DEFAULT_BRANCH && REF === `refs/heads/${DEFAULT_BRANCH}`) tags.push(`${image}:latest`);
+  if (DEFAULT_BRANCH && REF === `refs/heads/${DEFAULT_BRANCH}`) {
+    if (VERSION !== undefined) {
+      if (!/^v\d+\.\d+(?:\.\d+)?$/.test(VERSION)) throw new Error('Invalid release version.');
+      tags.push(`${image}:${VERSION}`);
+    }
+    tags.push(`${image}:latest`);
+  }
   if (/^refs\/tags\/v[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9.-]+)?$/.test(REF)) {
     const tag = REF.slice('refs/tags/'.length);
     if (tag.length > 128) throw new Error('The release image tag is too long.');

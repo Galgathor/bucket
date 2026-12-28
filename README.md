@@ -94,7 +94,7 @@ Build and run locally using Compose:
 docker compose -f compose.yaml -f compose.build.yaml up -d --build
 ```
 
-Prefer a published image? Compose uses `ghcr.io/galgathor/bucket:latest` directly. To pin a version, change the `image` field in `compose.yaml`. Sign in with `docker login ghcr.io` if the package is private, then use:
+Prefer a published image? Compose uses `ghcr.io/galgathor/bucket:latest` directly. To pin a release, set `image: ghcr.io/galgathor/bucket:v0.5` in `compose.yaml` once that tag is published. Subsequent `main` releases use `v0.5.1`, `v0.5.2`, and so on. See [build promotion and versioning](docs/operations.md#gitea-actions-and-container-registries). Sign in with `docker login ghcr.io` if the package is private, then use:
 
 ```sh
 docker compose pull
