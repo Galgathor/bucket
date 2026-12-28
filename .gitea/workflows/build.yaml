@@ -2,8 +2,6 @@ name: Test and publish
 on:
   push:
     branches: ['**']
-    tags: ['v*']
-  pull_request:
 
 jobs:
   test:
@@ -49,7 +47,7 @@ jobs:
 
   publish:
     needs: test
-    if: gitea.event_name == 'push'
+    if: gitea.event_name == 'push' && gitea.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: https://github.com/actions/checkout@v4

@@ -137,7 +137,7 @@ Authentication limits persist in SQLite (10 attempts per account / 15 minutes, 1
 
 ## Gitea Actions and container registries
 
-`.gitea/workflows/build.yaml` runs Rust formatting, Clippy, security/operation integration tests, frontend tests/build, desktop/mobile browser tests and a production container build. A separate publication job depends on all checks passing. Pull requests never publish.
+`.gitea/workflows/build.yaml` runs Rust formatting, Clippy, security/operation integration tests, frontend tests/build, desktop/mobile browser tests and a production container build. Checks run on pushes to every branch. Opening a pull request does not start a duplicate run. Only pushes to `main`, including merges, publish images after all checks pass. Tag pushes do not trigger this workflow.
 
 Configure the existing secrets exactly as named:
 
@@ -149,9 +149,9 @@ Configure the existing secrets exactly as named:
 | `GHCR_USERNAME` | GitHub account username; also used as the GHCR image namespace |
 | `GHCR_TOKEN` | GitHub personal access token (classic) with `write:packages`; authorize organization SSO if required |
 
-Images use Gitea’s `{registry}/{owner}/{image}` convention; owner and repository names are lowercased. For this repository: `${CONTAINER_REGISTRY}/galgathor/bucket`. Every successful push gets `sha-<full commit>`. The default branch also gets `latest`. Valid `v1.2.3` release tags get a matching image tag. Prefer immutable commit tags for controlled deployments.
+Images use Gitea’s `{registry}/{owner}/{image}` convention; owner and repository names are lowercased. For this repository: `${CONTAINER_REGISTRY}/galgathor/bucket`. Each successful `main` build gets `sha-<full commit>` and `latest`. Prefer immutable commit tags for controlled deployments.
 
-The same build is also published to `ghcr.io/<lowercase-GHCR_USERNAME>/bucket`, with the same commit, default-branch `latest`, and release tags. Both registry logins must succeed before the shared Buildx publication step runs; it builds once and pushes both tag sets. There is no atomic transaction across registries, so a network failure can leave one published before the job fails. Registry build caching remains in Gitea.
+The same build is also published to `ghcr.io/<lowercase-GHCR_USERNAME>/bucket`, with the same commit and `latest` tags. Both registry logins must succeed before the shared Buildx publication step runs; it builds once and pushes both tag sets. There is no atomic transaction across registries, so a network failure can leave one published before the job fails. Registry build caching remains in Gitea.
 
 GHCR publication runs from Gitea using the explicit `GHCR_USERNAME` and `GHCR_TOKEN` secrets, not Gitea’s job token. The GitHub account must be able to write the target package. New GHCR packages are private by default: change package visibility in GitHub if you want anonymous public pulls. See [GitHub’s Container registry documentation](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry). Compose uses `ghcr.io/galgathor/bucket:latest` directly. Edit the `image` field in `compose.yaml` to select another registry or pin a version; authenticate with `docker login ghcr.io` for private packages. These publishing credentials belong in Actions secrets, not Bucket’s runtime `.env`.
 
