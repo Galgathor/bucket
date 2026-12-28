@@ -7,7 +7,7 @@ Detailed setup, maintenance, development, and troubleshooting notes. Run command
 1. In Mailcow, create a **read-write administrator API key** under **System → Configuration → Access → Administrators → API**. Restrict it to the public outbound IP of the Bucket server. Bucket and Mailcow do not need a shared Docker network.
 2. Copy `.env.example` to `.env` and set:
    - `BUCKET_PUBLIC_URL`: Bucket’s external HTTPS origin.
-   - `BUCKET_TLS_CERT` and `BUCKET_TLS_KEY`: PEM paths inside the container. `BUCKET_TLS_DIR` is the host certificate directory mounted read-only at `/certs`; see [certificate setup](#bucket-tls-certificates).
+   - `BUCKET_TLS_CERT` and `BUCKET_TLS_KEY`: PEM paths inside the container. `BUCKET_TLS_DIR` optionally replaces the persistent `/certs` volume with a host directory; see [certificate setup](#bucket-tls-certificates).
    - `BUCKET_MAILCOW_URL` and `BUCKET_MAILCOW_API_KEY`.
    - `BUCKET_IMAP_HOST`: Mailcow’s certificate-valid IMAP hostname (implicit TLS, port 993 by default).
    - `BUCKET_ADMIN_EMAIL`: an existing, active Mailcow mailbox using local authentication. This identity is the **only administrator**. It still authenticates through IMAP; there is no separate administrator password.
@@ -62,7 +62,17 @@ The default host mapping remains loopback-only. Alternatively, bind `BUCKET_LIST
 
 This is required for both fresh installs and upgrades. Bucket accepts TLS connections only, including from a reverse proxy and on loopback. `BUCKET_PUBLIC_URL` must use HTTPS. Proxy headers cannot enable a plaintext connection, and cookies always use `Secure` with a `__Host-` prefix.
 
-Provide a certificate for the exact public hostname and its matching, unencrypted PEM private key. A public certificate or a private-CA certificate is supported; the reverse proxy must trust its issuer. Compose mounts the **directory** read-only so renewed files can be replaced without recreating the mount. For example, copy files from your certificate manager:
+### Automatic self-signed certificates
+
+Leave `BUCKET_TLS_DIR` unset for the persistent `bucket-certs` Compose volume. Keep the same Compose project name during upgrades and do not remove volumes with `down -v`. Back up the volume securely. For a dedicated host directory instead, set `BUCKET_TLS_DIR=./certs` and create it **before starting** with `sudo install -d -o 10001 -g 10001 -m 0700 certs`. Existing installations with this variable keep using their host files. The default paths are `/certs/fullchain.pem` and `/certs/privkey.pem`. Keep custom `BUCKET_TLS_CERT` and `BUCKET_TLS_KEY` paths under `/certs` or mount persistent storage for their parent directories.
+
+With both files absent, Bucket creates a 365-day certificate for the DNS name or IP in `BUCKET_PUBLIC_URL`. It checks at startup and hourly, renewing with the same key when 30 days or less remain, and reissues on a hostname change at startup. New connections use the renewed certificate without a restart. Keep the PEM comment intact: it identifies the exact generated pair. Replacing either file disables automatic management. If just one file is missing, restore the pair before starting.
+
+To export the public certificate only, run `docker compose cp bucket:/certs/fullchain.pem ./bucket-trust.pem`. Install it as trusted in your proxy or client and use the public hostname for verification. Clients that pin the exact certificate need an updated copy after renewal. For stable trust across renewals, use a CA-issued certificate instead. Never expose the private key.
+
+### Externally managed certificates
+
+Set `BUCKET_TLS_DIR=./certs` and `BUCKET_TLS_MODE=ro` for a read-only bind mount. Provide a certificate for the public hostname and its matching unencrypted PEM private key. The reverse proxy must trust its issuer. For example:
 
 ```sh
 install -d -m 0755 certs
@@ -72,7 +82,7 @@ sudo install -o 10001 -g 10001 -m 0600 /path/to/privkey.pem certs/privkey.pem
 
 Set `BUCKET_TLS_DIR=./certs`, `BUCKET_TLS_CERT=/certs/fullchain.pem`, and `BUCKET_TLS_KEY=/certs/privkey.pem`. If mounting a certificate manager’s directory instead, include any symlink targets within the mount and ensure user `10001` has read access. Do not change permissions on another application’s private keys casually; a dedicated copy with a renewal hook is usually simpler. Certificates and keys are excluded from Git and the Docker build context, except public test fixtures.
 
-After renewal, update both files and run `docker compose kill --signal HUP bucket`. Valid files replace the certificate for new connections without disconnecting sessions. A failed reload logs a safe error and retains the previous certificate. A restart also loads renewed files. Missing or mismatched files prevent startup; an expired or wrong-host certificate fails verified clients and container health. Bucket does not issue or renew certificates itself.
+After renewal, update both files and run `docker compose kill --signal HUP bucket`. Valid files replace the certificate for new connections without disconnecting sessions. A failed reload logs a safe error and retains the previous certificate. A restart also loads renewed files. Incomplete or mismatched pairs prevent startup; an expired or wrong-host manual certificate fails verified clients and container health. Renew manual certificates externally.
 
 The built-in `bucket healthcheck` command verifies HTTPS locally with the mounted certificate chain and the configured public hostname. It bypasses DNS and outbound proxies, preserves SNI, checks `/api/health`, and never disables certificate validation.
 

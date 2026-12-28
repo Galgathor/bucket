@@ -48,7 +48,7 @@ Mailcow keeps doing the actual mail-server work. Bucket provides the smaller set
 
 ## Basic setup
 
-You'll need an existing Mailcow installation, Docker with Compose, an HTTPS reverse proxy, a TLS certificate and key for Bucket’s hostname, and an existing Mailcow mailbox for your initial administrator. Bucket can run on a different machine from Mailcow.
+You'll need an existing Mailcow installation, Docker with Compose, an HTTPS reverse proxy, and an existing Mailcow mailbox for your initial administrator. Bucket can run on a different machine from Mailcow.
 
 Bucket serves HTTPS directly, including behind a reverse proxy. **Upgrading an existing installation:** add the certificate settings and mount, then change your proxy upstream from HTTP to HTTPS before deploying this update. There is no plaintext listener or localhost HTTP exception.
 
@@ -71,7 +71,6 @@ Edit `.env` with your own connection details:
 
 ```dotenv
 BUCKET_PUBLIC_URL=https://bucket.example.com
-BUCKET_TLS_DIR=./certs
 BUCKET_TLS_CERT=/certs/fullchain.pem
 BUCKET_TLS_KEY=/certs/privkey.pem
 BUCKET_MAILCOW_URL=https://mail-admin.example.com
@@ -85,7 +84,7 @@ BUCKET_ADMIN_EMAIL=you@example.com
 
 The administrator email must be a full, existing mailbox address, **not** the Mailcow web administrator username.
 
-Place your full certificate chain and PEM private key in `certs/fullchain.pem` and `certs/privkey.pem`. The certificate must cover the hostname in `BUCKET_PUBLIC_URL`. The container runs as user `10001`, which must be able to read these files; keep the private key restricted to that user. Use your certificate manager’s renewal hook to update them and reload Bucket. [Certificate setup and renewal](docs/operations.md#bucket-tls-certificates) has the details.
+On first start, Bucket generates a self-signed certificate for the hostname in `BUCKET_PUBLIC_URL` if both PEM files are absent. Compose persists them in the `bucket-certs` volume. Bucket renews its own certificates automatically. **Your proxy must trust the certificate**; a self-signed certificate is not publicly trusted. For an existing pair, set `BUCKET_TLS_DIR=./certs` and `BUCKET_TLS_MODE=ro` in `.env`. Bucket won't overwrite it. See [certificate setup and renewal](docs/operations.md#bucket-tls-certificates).
 
 ### 3. Start it
 

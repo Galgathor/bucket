@@ -17,7 +17,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,targe
 FROM debian:bookworm-slim AS production
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 curl && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 bucket && useradd --uid 10001 --gid 10001 --no-create-home bucket \
-    && mkdir /data && chown bucket:bucket /data && chmod 700 /data
+    && mkdir /data /certs && chown bucket:bucket /data /certs && chmod 700 /data /certs
 COPY --from=rust /usr/local/bin/bucket /usr/local/bin/bucket
 COPY --from=web /build/frontend/dist /app/static
 USER 10001:10001
